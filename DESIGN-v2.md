@@ -1,6 +1,6 @@
 # Math Notes v2 — Design Doc
 
-**Status:** Implemented v2.0 (M1–M4) — 2026-11-30. M5 (handwriting recognition) and M6 (linear-equation solving, graph view is done) are not yet implemented; see README “Not yet in v2.0”.
+**Status:** Implemented v2.0 (M1–M4) — 2026-11-30. M5 (handwriting recognition) implemented in v2.1 — 2026-11-30: unified text+ink page, on-device TrOCR math model (`Youn-Sung/latex-finetuned-onnx`, verified end-to-end on test images), auto-read after a 1.2s pause, drawn lines feed the solver. M6 (linear-equation solving) is still not implemented; see README “Not yet”.
 **Repo:** https://github.com/ocueye2/math-notes (v1, commit `35d867c`)
 **Goal:** Turn the v1 web Math Notes app into an Obsidian-style workspace where you can write *and* draw on a canvas, have your text convert to LaTeX, get it solved, see the solution highlighted in a different colour, and manage files like Obsidian does.
 

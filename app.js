@@ -8,11 +8,12 @@
   const L = window.MathNotesLatex;
   const MN = window.MathNotes;
   const MC = window.MathNotesCanvas;
+  const RC = window.MathNotesRecognise;
   const STORE = 'math-notes-v2-vault-v1';
   const V1_STORE = 'math-notes-v1';
 
   const editor = $('editor'), fileTreeEl = $('file-tree'), tabsEl = $('tabs'),
-    inkBlocksEl = $('ink-blocks'), titleInput = $('note-title'), savedStatus = $('saved-status');
+    titleInput = $('note-title'), savedStatus = $('saved-status');
 
   let files = [];
   let openTabs = [];
@@ -89,10 +90,75 @@
     openTabs = [files[0].path];
     activePath = files[0].path;
   }
+  // The page is one ordered list of blocks: text blocks and ink blocks,
+  // interleaved. That is what "text and drawing are one thing" means here —
+  // a drawn equation sits between typed lines, in the same order the solver
+  // reads them, and a recognised drawing counts as a math line.
+  // file.content stays the serialised form (text + recognised ink lines) so
+  // search, [[links]], backlinks and .md export keep working.
   function normaliseFile(f) {
-    return Object.assign({ strokes: [], inkBlocks: [], graphExpr: '' }, f, {
-      inkBlocks: Array.isArray(f.inkBlocks) ? f.inkBlocks : (Array.isArray(f.strokes) && f.strokes.length ? [{ id: uid(), strokes: f.strokes }] : []),
+    const file = Object.assign({ strokes: [], inkBlocks: [], graphExpr: '' }, f);
+    if (!Array.isArray(file.blocks)) {
+      const body = V.stripFrontmatter(file.content || '');
+      const blocks = [{ kind: 'text', id: uid(), text: body }];
+      const legacyInk = Array.isArray(file.inkBlocks) ? file.inkBlocks
+        : (Array.isArray(file.strokes) && file.strokes.length ? [{ id: uid(), strokes: file.strokes }] : []);
+      legacyInk.forEach((b) => blocks.push({
+        kind: 'ink', id: b.id || uid(),
+        strokes: Array.isArray(b.strokes) ? b.strokes : [],
+        recognised: b.recognised || null, status: 'idle',
+      }));
+      file.blocks = blocks;
+    } else {
+      file.blocks.forEach((b) => {
+        if (b.kind === 'ink') {
+          if (!Array.isArray(b.strokes)) b.strokes = [];
+          if (!b.recognised) b.recognised = null;
+          if (!b.status) b.status = 'idle';
+        }
+        if (b.kind === 'text' && typeof b.text !== 'string') b.text = '';
+      });
+    }
+    file.content = serialiseBlocks(file);
+    return file;
+  }
+  function blocksOf(file) {
+    if (!Array.isArray(file.blocks)) return normaliseFile(file).blocks;
+    return file.blocks;
+  }
+  // Serialise the page to .md body: typed lines, plus each recognised drawing
+  // as its plain math line, in page order. Unrecognised drawings leave no
+  // line — the ink itself is saved in the vault JSON.
+  function serialiseBlocks(file) {
+    const out = [];
+    blocksOf(file).forEach((b) => {
+      if (b.kind === 'text') out.push(b.text || '');
+      else if (b.kind === 'ink' && b.recognised && b.recognised.ok) out.push(b.recognised.plain + ' =');
     });
+    return out.join('\n').replace(/\n{3,}/g, '\n\n');
+  }
+  function syncContentFromBlocks(file) {
+    setBody(file, serialiseBlocks(file));
+  }
+  // Solver lines in page order: typed lines, plus recognised ink lines.
+  // Returns { lines, items } where items[i] maps combined line i back to the
+  // text row or ink block it came from, for painting results.
+  function solverLines() {
+    const file = activeFile();
+    const lines = [];
+    const items = [];
+    blocksOf(file).forEach((b) => {
+      if (b.kind === 'text') {
+        (b.text || '').split('\n').forEach((text, i) => {
+          lines.push(convertLineForSolve(text));
+          items.push({ type: 'text', block: b, lineIndex: i });
+        });
+      } else if (b.kind === 'ink' && b.recognised && b.recognised.ok) {
+        lines.push(b.recognised.plain);
+        items.push({ type: 'ink', block: b });
+      }
+    });
+    return { lines, items };
   }
   function save(immediate) {
     const write = () => {
@@ -196,10 +262,7 @@
     document.getElementById('sidebar').classList.remove('open');
   }
 
-  // ---------- editor ----------
-  function getLines() {
-    return Array.from(editor.querySelectorAll('.line-text')).map(el => el.textContent.replace(/\u00a0/g, ' '));
-  }
+  // ---------- editor: one page, text blocks + ink blocks interleaved ----------
   function convertLineForSolve(line) {
     const trimmed = line.trim();
     // [[links]] and # headings are text, never math — a folder name like
@@ -211,53 +274,89 @@
     }
     return line;
   }
+  // Read the typed text back out of the DOM into the blocks (no save).
+  function syncBlocksFromDOM() {
+    const file = activeFile();
+    editor.querySelectorAll('.text-block').forEach((wrap) => {
+      const block = blocksOf(file).find(b => b.id === wrap.dataset.blockId);
+      if (block) block.text = Array.from(wrap.querySelectorAll('.line-text')).map(el => el.textContent.replace(/\u00a0/g, ' ')).join('\n');
+    });
+  }
+  function makeLineRow(text) {
+    const row = document.createElement('div');
+    row.className = 'line';
+    const input = document.createElement('div');
+    input.className = 'line-text';
+    input.contentEditable = 'true';
+    input.spellcheck = false;
+    input.textContent = text;
+    const latexEl = document.createElement('span');
+    latexEl.className = 'line-latex';
+    const result = document.createElement('span');
+    result.className = 'line-result';
+    result.contentEditable = 'false';
+    row.appendChild(input);
+    row.appendChild(latexEl);
+    row.appendChild(result);
+    return row;
+  }
+  function renderTextBlock(block) {
+    const wrap = document.createElement('div');
+    wrap.className = 'text-block';
+    wrap.dataset.blockId = block.id;
+    (block.text || '').split('\n').forEach((text) => wrap.appendChild(makeLineRow(text)));
+    editor.appendChild(wrap);
+  }
   function renderEditor() {
     const file = activeFile();
     inkControllers.forEach(c => { try { c.destroy(); } catch (e) {} });
     inkControllers = [];
-    const body = getBody(file);
-    const lines = body.split('\n');
     editor.innerHTML = '';
-    lines.forEach((text) => {
-      const row = document.createElement('div');
-      row.className = 'line';
-      const input = document.createElement('div');
-      input.className = 'line-text';
-      input.contentEditable = 'true';
-      input.spellcheck = false;
-      input.textContent = text;
-      const latexEl = document.createElement('span');
-      latexEl.className = 'line-latex';
-      const result = document.createElement('span');
-      result.className = 'line-result';
-      result.contentEditable = 'false';
-      row.appendChild(input);
-      row.appendChild(latexEl);
-      row.appendChild(result);
-      editor.appendChild(row);
+    blocksOf(file).forEach((block, bi) => {
+      if (block.kind === 'text') renderTextBlock(block);
+      else renderInkBlock(block);
+      // Insert a new text or drawing block here, between blocks.
+      const ins = document.createElement('div');
+      ins.className = 'block-insert';
+      ins.innerHTML = '<button type="button" data-add="text">+ Text</button><button type="button" data-add="ink">+ Draw</button>';
+      ins.querySelectorAll('button').forEach((btn) => btn.addEventListener('click', () => {
+        const nb = btn.dataset.add === 'text'
+          ? { kind: 'text', id: uid(), text: '' }
+          : { kind: 'ink', id: uid(), strokes: [], recognised: null, status: 'idle' };
+        blocksOf(file).splice(bi + 1, 0, nb);
+        file.updatedAt = now(); syncContentFromBlocks(file); save(true); renderAll();
+        if (nb.kind === 'text') {
+          const wrap = editor.querySelector('.text-block[data-block-id="' + nb.id + '"] .line-text');
+          if (wrap) placeCaret(wrap, false);
+        }
+      }));
+      editor.appendChild(ins);
     });
     titleInput.value = titleOf(file);
     $('note-path').textContent = file.path;
     $('graph-expr').value = file.graphExpr || 'x^2';
     evaluateAndPaint();
-    renderInkBlocks();
     renderGraph();
   }
 
   function evaluateAndPaint() {
     const file = activeFile();
-    const lines = getLines();
-    const converted = lines.map(convertLineForSolve).join('\n');
-    const result = MN.evaluateDocument(converted, { degrees });
-    const rows = editor.querySelectorAll('.line');
+    syncBlocksFromDOM();
+    const { lines, items } = solverLines();
+    const result = MN.evaluateDocument(lines.join('\n'), { degrees });
+    const rows = Array.from(editor.querySelectorAll('.line'));
+    let textIdx = 0;
     result.lines.forEach((line, i) => {
-      const row = rows[i];
+      const item = items[i];
+      if (!item) return;
+      if (item.type === 'ink') { paintInkResult(item.block, line); return; }
+      const row = rows[textIdx++];
       if (!row) return;
       const out = row.querySelector('.line-result');
       const latexEl = row.querySelector('.line-latex');
       row.classList.toggle('has-error', line.kind === 'error');
       // LaTeX preview for math lines
-      const srcLine = lines[i] || '';
+      const srcLine = (item.block.text || '').split('\n')[item.lineIndex] || '';
       const plain = convertLineForSolve(srcLine).replace(/=\s*$/, '').trim();
       if ((line.kind === 'expr' || line.kind === 'assign') && plain) {
         const latex = L.isLatexLike(srcLine) ? srcLine.replace(/^\$+|\$+$/g, '') : L.plainToLatex(plain);
@@ -287,7 +386,8 @@
     });
     renderVariables(result);
     renderRightPanel(result);
-    const words = getBody(file).split(/\s+/).filter(Boolean).length;
+    syncContentFromBlocks(file);
+    const words = serialiseBlocks(file).split(/\s+/).filter(Boolean).length;
     $('word-count').textContent = words + ' words';
     return result;
   }
@@ -317,8 +417,8 @@
       const b = document.createElement('button');
       b.type = 'button'; b.textContent = h;
       b.addEventListener('click', () => {
-        const idx = getLines().findIndex(l => l.includes(h));
-        const rows = editor.querySelectorAll('.line-text');
+        const rows = Array.from(editor.querySelectorAll('.line-text'));
+        const idx = rows.findIndex(l => l.textContent.includes(h));
         if (rows[idx]) rows[idx].focus();
       });
       li.appendChild(b); outline.appendChild(li);
@@ -352,7 +452,8 @@
 
   function syncFromEditor() {
     const file = activeFile();
-    setBody(file, getLines().join('\n'));
+    syncBlocksFromDOM();
+    syncContentFromBlocks(file);
     save();
     renderTree();
   }
@@ -393,24 +494,20 @@
         before = el.textContent.slice(0, off); after = el.textContent.slice(off);
       }
       el.textContent = before;
-      // insert a new line row after idx
-      const row = document.createElement('div');
-      row.className = 'line';
-      const input = document.createElement('div');
-      input.className = 'line-text'; input.contentEditable = 'true'; input.spellcheck = false; input.textContent = after;
-      const latexEl = document.createElement('span'); latexEl.className = 'line-latex';
-      const result = document.createElement('span'); result.className = 'line-result'; result.contentEditable = 'false';
-      row.appendChild(input); row.appendChild(latexEl); row.appendChild(result);
-      const allRows = editor.querySelectorAll('.line');
-      if (allRows[idx + 1]) editor.insertBefore(row, allRows[idx + 1]); else editor.appendChild(row);
-      placeCaret(input, false);
+      // insert a new line row after this one, inside the same text block
+      const row = makeLineRow(after);
+      const wrap = el.closest('.text-block');
+      const nextRow = el.closest('.line').nextSibling;
+      if (nextRow) wrap.insertBefore(row, nextRow); else wrap.appendChild(row);
+      placeCaret(row.querySelector('.line-text'), false);
       evaluateAndPaint(); syncFromEditor();
     } else if (e.key === 'Backspace') {
       const sel = window.getSelection();
       const atStart = sel.rangeCount && sel.getRangeAt(0).startOffset === 0;
-      if (atStart && idx > 0) {
+      // Only merge within the same text block — never across a drawing.
+      const prev = rows[idx - 1];
+      if (atStart && prev && prev.closest('.text-block') === el.closest('.text-block')) {
         e.preventDefault();
-        const prev = rows[idx - 1];
         prev.textContent = prev.textContent + el.textContent;
         el.closest('.line').remove();
         placeCaret(prev, true);
@@ -420,84 +517,220 @@
     else if (e.key === 'ArrowDown' && idx < rows.length - 1) { e.preventDefault(); placeCaret(rows[idx + 1], false); }
   });
 
-  // ---------- ink blocks (canvas) ----------
-  function renderInkBlocks() {
+  // ---------- ink blocks: draw on the same page, auto-read + auto-solve ----------
+  // A drawing is read a moment after you stop writing (like Apple Math Notes):
+  // the ink is rendered to an image, the on-device math model reads it as
+  // LaTeX, and the solver evaluates it in place — same green answer pill as
+  // typed math. The drawing stays on the page; the read result is shown
+  // under it and counts as a math line for everything below it.
+  function strokesHash(strokes) {
+    return (strokes || []).map(s => (s.points || []).length + ':' + (s.points || []).map(p => p[0] + ',' + p[1]).join(';')).join('|');
+  }
+  function scheduleRecognition(block) {
+    if (block._recTimer) clearTimeout(block._recTimer);
+    block._recTimer = setTimeout(() => runRecognition(block), 1200);
+    block.status = 'waiting';
+    paintInkStatus(block);
+  }
+  async function runRecognition(block) {
     const file = activeFile();
-    if (!Array.isArray(file.inkBlocks)) file.inkBlocks = [];
-    inkBlocksEl.innerHTML = '';
-    file.inkBlocks.forEach((block) => {
-      const wrap = document.createElement('div');
-      wrap.className = 'ink-block';
-      wrap.innerHTML =
-        '<div class="ink-toolbar">' +
-        '<button class="swatch active" type="button" data-color="#1c1c1e" style="background:#1c1c1e" aria-label="Black"></button>' +
-        '<button class="swatch" type="button" data-color="#2563eb" style="background:#2563eb" aria-label="Blue"></button>' +
-        '<button class="swatch" type="button" data-color="#dc2626" style="background:#dc2626" aria-label="Red"></button>' +
-        '<button class="swatch" type="button" data-color="#16a34a" style="background:#16a34a" aria-label="Green"></button>' +
-        '<select class="ink-size"><option value="2">Fine</option><option value="4" selected>Medium</option><option value="8">Thick</option></select>' +
-        '<button class="btn ink-eraser" type="button">Eraser</button>' +
-        '<button class="btn ink-undo" type="button">Undo</button>' +
-        '<button class="btn ink-clear" type="button">Clear</button>' +
-        '<button class="btn ink-convert" type="button" title="Convert this drawing to math">Convert to LaTeX…</button>' +
-        '<button class="btn ink-png" type="button">PNG</button>' +
-        '<button class="btn danger ink-delete" type="button">Delete drawing</button>' +
-        '</div>';
-      const canvas = document.createElement('canvas');
-      canvas.className = 'ink-canvas';
-      canvas.width = 900; canvas.height = 320;
-      wrap.appendChild(canvas);
-      inkBlocksEl.appendChild(wrap);
-      if (!Array.isArray(block.strokes)) block.strokes = [];
-      const ctrl = MC.createInkCanvas(canvas, block.strokes, { onChange: () => { file.updatedAt = now(); save(); } });
-      inkControllers.push(ctrl);
-      wrap.querySelectorAll('.swatch').forEach((b) => b.addEventListener('click', () => {
-        ctrl.setColor(b.dataset.color);
-        wrap.querySelectorAll('.swatch').forEach(x => x.classList.toggle('active', x === b));
-      }));
-      wrap.querySelector('.ink-size').addEventListener('change', (e) => ctrl.setSize(Number(e.target.value) || 4));
-      wrap.querySelector('.ink-eraser').addEventListener('click', (e) => {
-        const on = !ctrl.isErasing(); ctrl.setErasing(on);
-        e.target.textContent = on ? 'Eraser on' : 'Eraser';
-      });
-      wrap.querySelector('.ink-undo').addEventListener('click', () => ctrl.undo());
-      wrap.querySelector('.ink-clear').addEventListener('click', () => { if (confirm('Clear this drawing?')) ctrl.clear(); });
-      wrap.querySelector('.ink-delete').addEventListener('click', () => {
-        if (!confirm('Delete this drawing?')) return;
-        file.inkBlocks = file.inkBlocks.filter(b => b !== block);
-        file.updatedAt = now(); save(true); renderAll();
-      });
-      wrap.querySelector('.ink-png').addEventListener('click', () => {
-        canvas.toBlob((blob) => {
-          if (!blob) return;
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(blob);
-          a.download = titleOf(file).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') + '-drawing.png';
-          a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-        });
-      });
-      wrap.querySelector('.ink-convert').addEventListener('click', () => {
-        const typed = prompt('Handwriting recognition needs an API key in v2.0 (see DESIGN-v2.md §6.2).\n\nType the math you drew, e.g. 2+2 or x^2, and it will be added as a line and solved:');
-        if (typed == null || !typed.trim()) return;
-        const body = getBody(file);
-        setBody(file, (body ? body + '\n' : '') + typed.trim() + ' =');
-        save(true); renderAll();
+    if (!block.strokes || !block.strokes.length) {
+      block.recognised = null; block.status = 'idle';
+      paintInkStatus(block); evaluateAndPaint(); save(); return;
+    }
+    const hash = strokesHash(block.strokes);
+    if (block.recognised && block.recognisedHash === hash) return; // already read
+    const st = RC ? RC.getStatus() : { status: 'failed' };
+    if (st.status === 'idle') {
+      block.status = 'needs-enable';
+      paintInkStatus(block);
+      return;
+    }
+    block.status = 'reading';
+    paintInkStatus(block);
+    try {
+      const res = await RC.recognise(block.strokes, { degrees });
+      if (res.ok) {
+        block.recognised = res; block.recognisedHash = hash; block.status = 'done';
+      } else {
+        block.status = 'unreadable';
+        block.recognised = null;
+        block.readError = res.error || 'Could not read that';
+      }
+    } catch (e) {
+      block.status = 'unreadable';
+      block.recognised = null;
+      block.readError = e && e.message ? e.message : String(e);
+    }
+    paintInkStatus(block);
+    evaluateAndPaint();
+    save();
+  }
+  function paintInkStatus(block) {
+    const wrap = editor.querySelector('.ink-block[data-block-id="' + block.id + '"]');
+    if (!wrap) return;
+    const statusEl = wrap.querySelector('.ink-status');
+    const resultEl = wrap.querySelector('.ink-result');
+    if (!statusEl || !resultEl) return;
+    const st = RC ? RC.getStatus() : { status: 'failed', detail: '' };
+    if (block.status === 'reading') {
+      statusEl.textContent = '✏️ Reading your handwriting…';
+    } else if (block.status === 'waiting') {
+      statusEl.textContent = '…';
+    } else if (block.status === 'needs-enable') {
+      statusEl.innerHTML = 'Handwriting is off — <button type="button" class="link ink-enable">Enable it</button> (one ~645 MB download, then it works offline).';
+      const btn = statusEl.querySelector('.ink-enable');
+      if (btn) btn.addEventListener('click', () => enableHandwriting());
+    } else if (block.status === 'unreadable') {
+      statusEl.textContent = 'Could not read that' + (block.readError ? ': ' + block.readError : '') + ' — tap “Edit what it read” to type it.';
+    } else if (block.status === 'done' && block.recognised) {
+      statusEl.textContent = 'Read as:';
+    } else {
+      statusEl.textContent = st.status === 'failed' ? 'Handwriting model failed to load: ' + (st.detail || '') : '';
+    }
+    // The answer pill itself is painted by evaluateAndPaint via paintInkResult.
+    if (block.status !== 'done') resultEl.innerHTML = '';
+  }
+  function paintInkResult(block, line) {
+    const wrap = editor.querySelector('.ink-block[data-block-id="' + block.id + '"]');
+    if (!wrap) return;
+    const resultEl = wrap.querySelector('.ink-result');
+    if (!resultEl || !block.recognised) return;
+    resultEl.innerHTML = '';
+    const latexEl = document.createElement('span');
+    latexEl.className = 'line-latex';
+    const latex = block.recognised.latex || '';
+    L.renderLatex(latex.replace(/=\s*$/, ''), latexEl, false);
+    const pill = document.createElement('span');
+    if (line.kind === 'error') {
+      pill.className = 'line-result error';
+      pill.textContent = '⚠ ' + (line.error || 'Error');
+    } else {
+      pill.className = 'line-result solution';
+      pill.textContent = (line.showInline ? '' : '= ') + line.formatted;
+    }
+    resultEl.appendChild(latexEl);
+    resultEl.appendChild(pill);
+  }
+  function renderInkBlock(block) {
+    const file = activeFile();
+    const wrap = document.createElement('div');
+    wrap.className = 'ink-block';
+    wrap.dataset.blockId = block.id;
+    wrap.innerHTML =
+      '<div class="ink-toolbar">' +
+      '<button class="swatch active" type="button" data-color="#1c1c1e" style="background:#1c1c1e" aria-label="Black"></button>' +
+      '<button class="swatch" type="button" data-color="#2563eb" style="background:#2563eb" aria-label="Blue"></button>' +
+      '<button class="swatch" type="button" data-color="#dc2626" style="background:#dc2626" aria-label="Red"></button>' +
+      '<button class="swatch" type="button" data-color="#16a34a" style="background:#16a34a" aria-label="Green"></button>' +
+      '<select class="ink-size"><option value="2">Fine</option><option value="4" selected>Medium</option><option value="8">Thick</option></select>' +
+      '<button class="btn ink-eraser" type="button">Eraser</button>' +
+      '<button class="btn ink-undo" type="button">Undo</button>' +
+      '<button class="btn ink-clear" type="button">Clear</button>' +
+      '<button class="btn ink-edit" type="button" title="Correct what was read, or type the math yourself">Edit what it read…</button>' +
+      '<button class="btn ink-reread" type="button">Re-read</button>' +
+      '<button class="btn ink-png" type="button">PNG</button>' +
+      '<button class="btn danger ink-delete" type="button">Delete drawing</button>' +
+      '</div>' +
+      '<div class="ink-status" role="status"></div>' +
+      '<div class="ink-result"></div>';
+    const canvas = document.createElement('canvas');
+    canvas.className = 'ink-canvas';
+    canvas.width = 900; canvas.height = 320;
+    wrap.insertBefore(canvas, wrap.querySelector('.ink-status'));
+    editor.appendChild(wrap);
+    if (!Array.isArray(block.strokes)) block.strokes = [];
+    const ctrl = MC.createInkCanvas(canvas, block.strokes, {
+      onChange: () => {
+        file.updatedAt = now();
+        save();
+        scheduleRecognition(block);
+      },
+    });
+    inkControllers.push(ctrl);
+    wrap.querySelectorAll('.swatch').forEach((b) => b.addEventListener('click', () => {
+      ctrl.setColor(b.dataset.color);
+      wrap.querySelectorAll('.swatch').forEach(x => x.classList.toggle('active', x === b));
+    }));
+    wrap.querySelector('.ink-size').addEventListener('change', (e) => ctrl.setSize(Number(e.target.value) || 4));
+    wrap.querySelector('.ink-eraser').addEventListener('click', (e) => {
+      const on = !ctrl.isErasing(); ctrl.setErasing(on);
+      e.target.textContent = on ? 'Eraser on' : 'Eraser';
+    });
+    wrap.querySelector('.ink-undo').addEventListener('click', () => ctrl.undo());
+    wrap.querySelector('.ink-clear').addEventListener('click', () => { if (confirm('Clear this drawing?')) { ctrl.clear(); block.recognised = null; block.status = 'idle'; paintInkStatus(block); evaluateAndPaint(); } });
+    wrap.querySelector('.ink-delete').addEventListener('click', () => {
+      if (!confirm('Delete this drawing?')) return;
+      file.blocks = blocksOf(file).filter(b => b !== block);
+      file.updatedAt = now(); syncContentFromBlocks(file); save(true); renderAll();
+    });
+    wrap.querySelector('.ink-png').addEventListener('click', () => {
+      canvas.toBlob((blob) => {
+        if (!blob) return;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = titleOf(file).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') + '-drawing.png';
+        a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       });
     });
+    wrap.querySelector('.ink-reread').addEventListener('click', () => {
+      block.recognised = null; block.recognisedHash = '';
+      runRecognition(block);
+    });
+    wrap.querySelector('.ink-edit').addEventListener('click', () => {
+      const current = block.recognised && block.recognised.ok ? block.recognised.plain : '';
+      const typed = prompt('What does this drawing say? Type the math (e.g. 2+2 or x^2) — it will be solved in place:', current);
+      if (typed == null || !typed.trim()) return;
+      const res = RC.interpret(typed.trim(), degrees);
+      if (!res.ok) { alert('Could not solve that: ' + (res.error || '')); return; }
+      block.recognised = res; block.recognisedHash = strokesHash(block.strokes); block.status = 'done';
+      paintInkStatus(block); evaluateAndPaint(); save(true); renderAll();
+    });
+    paintInkStatus(block);
+    // If this drawing was never read (e.g. loaded from an old save), read it now.
+    if (block.strokes.length && !block.recognised) scheduleRecognition(block);
   }
+  async function enableHandwriting() {
+    const chip = $('handwriting-status');
+    if (!RC) { if (chip) chip.textContent = 'Handwriting is not available in this build.'; return; }
+    const st = RC.getStatus();
+    if (st.status === 'ready') { if (chip) chip.textContent = 'Handwriting: ready'; return; }
+    if (chip) chip.textContent = 'Handwriting: downloading model (~645 MB, once)…';
+    try {
+      await RC.ensureModel((detail) => { if (chip) chip.textContent = 'Handwriting: ' + detail; });
+      if (chip) chip.textContent = 'Handwriting: ready — draw a problem and pause, it solves itself';
+      // Re-read every drawing on this page now that the model is ready.
+      blocksOf(activeFile()).forEach((b) => {
+        if (b.kind === 'ink' && b.strokes && b.strokes.length) runRecognition(b);
+      });
+      renderAll();
+    } catch (e) {
+      if (chip) chip.textContent = 'Handwriting: could not load — ' + (e && e.message ? e.message : e);
+    }
+  }
+  $('enable-handwriting').addEventListener('click', enableHandwriting);
   $('add-ink').addEventListener('click', () => {
     const file = activeFile();
-    if (!Array.isArray(file.inkBlocks)) file.inkBlocks = [];
-    file.inkBlocks.push({ id: uid(), strokes: [] });
-    file.updatedAt = now(); save(true); renderAll();
-    const c = inkBlocksEl.querySelector('.ink-block:last-child canvas');
+    const block = { kind: 'ink', id: uid(), strokes: [], recognised: null, status: 'idle' };
+    blocksOf(file).push(block);
+    file.updatedAt = now(); syncContentFromBlocks(file); save(true); renderAll();
+    const c = editor.querySelector('.ink-block[data-block-id="' + block.id + '"] canvas');
     if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  $('add-text').addEventListener('click', () => {
+    const file = activeFile();
+    const block = { kind: 'text', id: uid(), text: '' };
+    blocksOf(file).push(block);
+    file.updatedAt = now(); syncContentFromBlocks(file); save(true); renderAll();
+    const el = editor.querySelector('.text-block[data-block-id="' + block.id + '"] .line-text');
+    if (el) placeCaret(el, false);
   });
 
   // ---------- graph ----------
   function renderGraph() {
     const file = activeFile();
     const expr = ($('graph-expr').value || file.graphExpr || 'x^2').trim();
-    const doc = MN.evaluateDocument(getLines().map(convertLineForSolve).join('\n'), { degrees });
+    const doc = MN.evaluateDocument(solverLines().lines.join('\n'), { degrees });
     const vars = {}; doc.variables.forEach(v => { vars[v.name] = v.value; });
     const res = MC.drawGraph($('graph-canvas'), expr, vars, degrees);
     $('graph-error').textContent = res.ok ? 'y = ' + expr + '  ·  x from −10 to 10' : (res.error || "Couldn't plot that.");
@@ -508,7 +741,7 @@
     save(true); renderGraph();
   });
   $('plot-from-note').addEventListener('click', () => {
-    for (const line of getLines()) {
+    for (const line of solverLines().lines) {
       const m = line.match(/^\s*(?:y|f\(x\))\s*=\s*(.+?)\s*=?\s*$/);
       if (m) { $('graph-expr').value = m[1].trim(); $('plot-btn').click(); return; }
     }
@@ -518,10 +751,26 @@
   // ---------- note actions ----------
   $('insert-answers').addEventListener('click', () => {
     const file = activeFile();
-    const converted = getLines().map(convertLineForSolve).join('\n');
-    const withAnswers = MN.insertAnswers(converted, { degrees });
-    // insertAnswers works on plain text; keep original LaTeX lines as-is where they were LaTeX.
-    setBody(file, withAnswers);
+    // Answers are written into the typed lines; drawn lines already show
+    // their answer under the drawing, so they are left as they are.
+    const { lines, items } = solverLines();
+    const withAnswers = MN.insertAnswers(lines.join('\n'), { degrees }).split('\n');
+    const answeredText = [];
+    items.forEach((item, i) => {
+      if (item.type === 'text') {
+        // withAnswers[i] is the answered version of this combined line.
+        answeredText.push(withAnswers[i] || '');
+      }
+    });
+    // Rebuild each text block from its answered lines, in order.
+    let cursor = 0;
+    blocksOf(file).forEach((b) => {
+      if (b.kind !== 'text') return;
+      const n = (b.text || '').split('\n').length;
+      b.text = answeredText.slice(cursor, cursor + n).join('\n');
+      cursor += n;
+    });
+    syncContentFromBlocks(file);
     save(true); renderAll();
     savedStatus.textContent = 'Answers written in';
   });

@@ -46,17 +46,14 @@
           <input id="note-title" type="text" placeholder="Untitled" aria-label="Note title">
           <span id="note-path" class="muted"></span>
         </div>
-        <p class="hint">Type math and end it with <code>=</code> — it renders as LaTeX and the answer appears in <span class="solution-demo">green</span>. <code>price = 24.99</code> assigns a variable. <code>[[</code> links to another note.</p>
-        <div id="editor" class="editor" aria-label="Note editor"></div>
-
-        <section class="canvas-section" aria-label="Canvas — draw">
-          <div class="section-head">
-            <h2>Canvas — draw</h2>
-            <button id="add-ink" class="btn" type="button">+ Add drawing</button>
-          </div>
-          <p class="muted">Draw with mouse, finger, or stylus / Apple Pencil. Each drawing is an ink block on this page and saves with the note.</p>
-          <div id="ink-blocks"></div>
-        </section>
+        <p class="hint">Type math and end it with <code>=</code> — it renders as LaTeX and the answer appears in <span class="solution-demo">green</span>. Or draw the math right on this page: pause, and it reads your handwriting and solves it the same way. <code>price = 24.99</code> assigns a variable. <code>[[</code> links to another note.</p>
+        <div class="page-toolbar">
+          <span id="handwriting-status" class="handwriting-chip" role="status">Handwriting: off</span>
+          <button id="enable-handwriting" class="btn" type="button" title="Download the on-device handwriting model (~645 MB, once — then it works offline)">Enable handwriting</button>
+          <button id="add-text" class="btn" type="button">+ Add text</button>
+          <button id="add-ink" class="btn" type="button">+ Add drawing</button>
+        </div>
+        <div id="editor" class="editor" aria-label="Note page — type and draw on the same page"></div>
 
         <section class="graph-section" aria-label="Graph">
           <h2>Graph</h2>
@@ -107,7 +104,7 @@
               <option value="orange">Orange</option>
             </select>
           </label>
-          <p class="muted small">Handwriting → LaTeX needs an API key (Mathpix / MyScript) — see DESIGN-v2.md §6.2. In v2.0, use “Convert” on a drawing to type the math yourself.</p>
+          <p class="muted small">Handwriting is read on your device by a math model (TrOCR fine-tuned on handwritten math, ~645 MB download the first time you enable it, then cached and offline). No API key, nothing is sent anywhere. If it misreads a drawing, tap “Edit what it read” on that drawing.</p>
         </section>
       </aside>
     </div>
@@ -139,6 +136,7 @@
 <script src="latex.js"></script>
 <script src="vault.js"></script>
 <script src="canvas.js"></script>
+<script src="recognise.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

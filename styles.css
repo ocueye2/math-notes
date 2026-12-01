@@ -78,9 +78,24 @@ code { background: var(--hover); padding: 1px 5px; border-radius: 4px; font-size
 .line.has-error .line-text { color: var(--danger); }
 .line-link { color: var(--accent); cursor: pointer; text-decoration: underline; }
 
-.canvas-section, .graph-section { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px; }
+/* One page: text blocks and ink blocks interleaved */
+.page-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+.handwriting-chip { font-size: 13px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; }
+.text-block { padding: 2px 0; }
+.text-block:focus-within { outline: none; }
+.block-insert { display: flex; gap: 6px; opacity: 0; transition: opacity .15s; padding: 2px 0; }
+.block-insert:hover, .block-insert:focus-within { opacity: 1; }
+.block-insert button { background: transparent; border: 1px dashed var(--line); color: var(--muted); border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer; }
+.block-insert button:hover { color: var(--text); border-color: var(--muted); }
+.editor .ink-block { margin: 10px 0; }
+.ink-status { font-size: 13px; color: var(--muted); margin: 6px 0; min-height: 18px; }
+.ink-status .link { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0; font-size: 13px; text-decoration: underline; }
+.ink-result { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-height: 24px; }
+.ink-result .line-latex { font-size: 17px; }
+
+.graph-section { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px; }
 .section-head { display: flex; justify-content: space-between; align-items: center; }
-.canvas-section h2, .graph-section h2 { font-size: 15px; margin: 0; }
+.graph-section h2 { font-size: 15px; margin: 0; }
 .ink-block { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 10px; background: var(--panel2); }
 .ink-toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 .swatch { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }

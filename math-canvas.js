@@ -390,6 +390,13 @@
   const pointers = new Map();
 
   vp.addEventListener('pointerdown', (e) => {
+    // Clicking editable text focuses it with any tool — checked before
+    // pointer capture and before the tool branches, so the Draw tool does
+    // not start an ink stroke on top of an equation and the editor keeps
+    // its own mouse behaviour (caret placement, text selection). Without
+    // this, equations looked uneditable: the default Draw tool grabbed the
+    // click and deposited ink instead (Dec 1, 2026).
+    if (e.target.closest('.text-edit, .math-edit')) return;
     vp.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 2) {
@@ -427,8 +434,6 @@
       drag = { mode: 'shape', shape: tool.slice(6), start: p };
       return;
     }
-    // Clicking into editable text with Select just focuses it — it does not drag.
-    if (e.target.closest('.text-edit, .math-edit')) return;
     // select tool on an object: move it.
     if (hit) {
       select(hit.id);
@@ -614,6 +619,7 @@
       const collapsed = collapsedFolders.has(folder);
       head.innerHTML = `<span class="caret">${collapsed ? '▸' : '▾'}</span> 📁 ${folder}`;
       head.addEventListener('click', () => { collapsed ? collapsedFolders.delete(folder) : collapsedFolders.add(folder); renderSidebar(); });
+      head.addEventListener('contextmenu', (e) => { e.preventDefault(); showFolderContextMenu(e.clientX, e.clientY, folder); });
       head.addEventListener('dragover', (e) => { e.preventDefault(); head.classList.add('drop-target'); });
       head.addEventListener('dragleave', () => head.classList.remove('drop-target'));
       head.addEventListener('drop', (e) => { e.preventDefault(); head.classList.remove('drop-target'); moveCanvasToFolder(e.dataTransfer.getData('text/plain'), folder); });
@@ -645,10 +651,38 @@
     c.folder = doc.folder;
     renderSidebar();
   }
+  // A context menu must not hide on the pointerdown that clicks one of its
+  // own buttons: hiding the menu (display:none) before the click event is
+  // delivered swallows the click, so no menu item ever ran (Dec 1, 2026 —
+  // Delete, Rename and Duplicate were all dead). Only pointerdowns outside
+  // the menu close it.
+  function armMenuHide(menu) {
+    const hide = (e) => {
+      if (menu.contains(e.target)) return;
+      menu.hidden = true;
+      document.removeEventListener('pointerdown', hide);
+    };
+    setTimeout(() => document.addEventListener('pointerdown', hide), 0);
+  }
+  function fillMenu(menu, items) {
+    menu.innerHTML = '';
+    items.forEach(([label, fn, danger]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      if (danger) b.className = 'danger';
+      b.addEventListener('click', () => { menu.hidden = true; fn(); });
+      menu.appendChild(b);
+    });
+  }
+  function showMenuAt(menu, x, y) {
+    menu.style.left = x + 'px'; menu.style.top = y + 'px';
+    menu.hidden = false;
+    armMenuHide(menu);
+  }
   function showContextMenu(x, y, c) {
     const menu = $('context-menu');
-    menu.innerHTML = '';
-    const items = [
+    fillMenu(menu, [
       ['Rename…', () => {
         const name = prompt('Rename canvas', c.name);
         if (name && name.trim()) { c.name = name.trim(); if (active && active.id === c.id) { active.name = c.name; $('canvas-title').value = c.name; } CM.store.load(c.id).then((d) => { if (d) { d.name = c.name; CM.store.save(d); } }); renderSidebar(); }
@@ -675,22 +709,46 @@
         if (!confirm(`Delete “${c.name}” for good?`)) return;
         await CM.store.remove(c.id);
         canvases = canvases.filter((x) => x.id !== c.id);
-        if (active && active.id === c.id) { active = null; if (canvases.length) await openCanvas(canvases[0].id); else { active = await newCanvas('Untitled Canvas'); } }
+        if (active && active.id === c.id) { active = null; if (canvases.length) await openCanvas(canvases[0].id); else { const nc = await newCanvas('Untitled Canvas'); await openCanvas(nc.id); } }
+        renderSidebar();
+      }, true],
+    ]);
+    showMenuAt(menu, x, y);
+  }
+  // Folders get a menu too: rename, or delete the folder (its canvases move
+  // to the top level — they are never deleted with it).
+  function showFolderContextMenu(x, y, folder) {
+    const menu = $('context-menu');
+    const inFolder = canvases.filter((c) => c.folder === folder);
+    fillMenu(menu, [
+      ['Rename…', async () => {
+        const name = prompt('Rename folder', folder);
+        if (!name || !name.trim() || name.trim() === folder) return;
+        const next = name.trim();
+        folders = folders.map((f) => (f === folder ? next : f));
+        localStorage.setItem('math-canvas-v3-folders', JSON.stringify(folders));
+        if (collapsedFolders.has(folder)) { collapsedFolders.delete(folder); collapsedFolders.add(next); }
+        for (const c of inFolder) {
+          c.folder = next;
+          const d = await CM.store.load(c.id);
+          if (d) { d.folder = next; await CM.store.save(d); }
+        }
         renderSidebar();
       }],
-    ];
-    items.forEach(([label, fn]) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = label;
-      if (label === 'Delete') b.className = 'danger';
-      b.addEventListener('click', () => { menu.hidden = true; fn(); });
-      menu.appendChild(b);
-    });
-    menu.style.left = x + 'px'; menu.style.top = y + 'px';
-    menu.hidden = false;
-    const hide = () => { menu.hidden = true; document.removeEventListener('pointerdown', hide); };
-    setTimeout(() => document.addEventListener('pointerdown', hide), 0);
+      ['Delete', async () => {
+        if (!confirm(`Delete folder “${folder}”? Its ${inFolder.length} canvas${inFolder.length === 1 ? '' : 'es'} will be moved to the top level, not deleted.`)) return;
+        folders = folders.filter((f) => f !== folder);
+        localStorage.setItem('math-canvas-v3-folders', JSON.stringify(folders));
+        collapsedFolders.delete(folder);
+        for (const c of inFolder) {
+          c.folder = '';
+          const d = await CM.store.load(c.id);
+          if (d) { d.folder = ''; await CM.store.save(d); }
+        }
+        renderSidebar();
+      }, true],
+    ]);
+    showMenuAt(menu, x, y);
   }
   function download(name, text, type) {
     const a = document.createElement('a');

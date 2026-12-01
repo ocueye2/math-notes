@@ -335,7 +335,8 @@
       return true;
     } catch (e) {
       handwriting.loading = false;
-      setHwStatus('failed — try again', '');
+      const detail = (RC.getStatus().detail || '').slice(0, 90);
+      setHwStatus(detail ? 'failed — ' + detail : 'failed — try again', '');
       return false;
     }
   }

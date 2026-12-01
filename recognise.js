@@ -128,16 +128,26 @@
   }
 
   // ---------- model loading (lazy, on-device) ----------
-  function loadTransformersScript() {
-    return new Promise((resolve, reject) => {
-      if (typeof window !== 'undefined' && window.transformers && window.transformers.pipeline) { resolve(); return; }
-      if (typeof document === 'undefined') { reject(new Error('No document — cannot load Transformers.js')); return; }
-      const script = document.createElement('script');
-      script.src = TRANSFORMERS_CDN;
-      script.onload = () => resolve();
-      script.onerror = () => reject(new Error('Could not load Transformers.js from the CDN'));
-      document.head.appendChild(script);
-    });
+  // Transformers.js v3 ships ESM only — its bundle uses import.meta, so
+  // injecting it with a classic <script> tag throws
+  // "Uncaught SyntaxError: Cannot use 'import.meta' outside a module"
+  // and handwriting never starts (the library never loads, so the model
+  // can never be created). Dynamic import() works from a classic script
+  // and returns the module namespace, whose .pipeline is what we need.
+  // The bundle is self-contained (onnxruntime inlined); the smaller
+  // transformers.web.min.js is NOT a substitute — it has bare
+  // "onnxruntime-web" imports that only resolve inside a bundler.
+  async function loadTransformers() {
+    if (pipelineFn) return;
+    if (typeof window !== 'undefined' && window.transformers && window.transformers.pipeline) {
+      pipelineFn = window.transformers.pipeline;
+      return;
+    }
+    const mod = await import(TRANSFORMERS_CDN);
+    if (!mod || typeof mod.pipeline !== 'function') {
+      throw new Error('Transformers.js did not load');
+    }
+    pipelineFn = mod.pipeline;
   }
 
   async function ensureModel(onProgress) {
@@ -147,11 +157,7 @@
     statusDetail = 'Downloading the handwriting model (~' + MODEL_SIZE_MB + ' MB, once — then it is cached)…';
     loadPromise = (async () => {
       try {
-        if (!pipelineFn) {
-          await loadTransformersScript();
-          if (!window.transformers || !window.transformers.pipeline) throw new Error('Transformers.js did not load');
-          pipelineFn = window.transformers.pipeline;
-        }
+        if (!pipelineFn) await loadTransformers();
         const progress = onProgress || function () {};
         pipelineInstance = await pipelineFn('image-to-text', MODEL_ID, {
           progress_callback: (p) => {

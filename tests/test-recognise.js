@@ -40,6 +40,36 @@ assert.deepStrictEqual(
 assert.strictEqual(R.strokesBBox([]), null);
 assert.strictEqual(R.strokesBBox([{ erase: true, points: [[0, 0]] }]), null);
 
+// Regression (Dec 1, 2026): Transformers.js v3 is ESM-only — its bundle
+// uses import.meta. Loading it with a classic <script> tag threw
+// "Uncaught SyntaxError: Cannot use 'import.meta' outside a module" in the
+// browser, the library never loaded, and handwriting silently never
+// worked. It must be loaded with dynamic import() instead.
+const fs = require('node:fs');
+const path = require('node:path');
+const recogniseSrc = fs.readFileSync(path.join(__dirname, '..', 'recognise.js'), 'utf8');
+assert.ok(recogniseSrc.includes('await import(TRANSFORMERS_CDN)'),
+  'transformers must load via dynamic import()');
+assert.ok(!recogniseSrc.includes("createElement('script')"),
+  'no classic <script> injection for transformers');
+// And the real bundle really is importable that way: dynamic import of
+// the exact dist file returns a namespace with a pipeline function.
+async function bundleImportTest() {
+  const bundle = path.join('/tmp', 'tj-check', 'package', 'dist', 'transformers.min.js');
+  if (!fs.existsSync(bundle)) return; // local verification only, not CI
+  const mod = await import(bundle);
+  assert.strictEqual(typeof mod.pipeline, 'function');
+}
+
+// A failed load rejects (it does not hang or throw synchronously) and
+// leaves status 'failed' with the reason, so the UI can show it and a
+// retry is possible. In Node the https import is refused immediately.
+async function loadFailureTest() {
+  await assert.rejects(R.ensureModel());
+  assert.strictEqual(R.getStatus().status, 'failed');
+  assert.ok(R.getStatus().detail.length > 0);
+}
+
 // Mock-pipeline end-to-end: recognise() with an injected pipeline and a
 // fake canvas document, so the app flow is testable without the 645 MB model.
 async function mockTest() {
@@ -60,4 +90,8 @@ async function mockTest() {
   delete global.document;
   console.log('All recognise tests passed.');
 }
-mockTest().catch((e) => { console.error(e); process.exit(1); });
+(async () => {
+  await bundleImportTest();
+  await loadFailureTest();
+  await mockTest();
+})().catch((e) => { console.error(e); process.exit(1); });

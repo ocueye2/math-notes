@@ -1,8 +1,23 @@
-# Math Notes
+# Math Canvas
 
-A web version of Apple Math Notes, now with an Obsidian-style vault (v2).
+A web version of Apple Math Notes, now an infinite canvas with an Obsidian-style sidebar (v3).
 
 Open `index.html` in a browser — no build step, no server needed.
+
+## v3 — Math Canvas: infinite canvas, free-positioned objects
+
+The paged note is gone. A canvas is an open workspace: put text, math, drawings, and shapes anywhere, move them around, and everything re-solves in reading order.
+
+- **Infinite canvas.** Pan (Space+drag, or drag empty space with Select; two fingers on touch), zoom (scroll, pinch, 25–400%, Fit button). Zoom level is shown bottom-right.
+- **Tools.** Draw, Text, Math, Eraser, Select, and Shapes (line, rectangle, ellipse, arrow) in a floating toolbar. Shortcuts: V / D / T / M / E. Click with Text or Math to write anywhere on the canvas.
+- **Live math, in reading order.** Objects solve top-to-bottom, then left-to-right (rows grouped in a 40px band). Move an object and the whole canvas re-solves: drag `x^2 + 1 =` above the line that defines `x` and it errors with "not defined yet" instead of silently using a stale value. Circular references show an error on both objects.
+- **Linear equations solve.** `2x + 5 = 15` → `x = 5`, and `x` becomes a variable for everything after it. `2x = 10` after that verifies as a true statement; a false one (`2x = 11`) errors with "does not hold". Non-linear equations (`x^2 = 16`) are not solved — they say so instead of guessing.
+- **Drawn math solves itself.** Draw a problem, pause ~1.2s, and it is read and solved in place — same on-device TrOCR model as v2.1, same emerald pill. Strokes group into one expression by distance (60px) and pause (1.5s); a drawn `x = 5` counts as a variable for the objects after it. Split/merge expressions from the selection menu (planned — see Not yet).
+- **Select, move, resize.** Select an object to move it (drag) or resize it (bottom-right handle). Text and math reflow; ink strokes scale as vectors; shapes resize. Undo/redo per canvas (Ctrl/Cmd+Z / Ctrl+Shift+Z), Delete removes the selection.
+- **Native `.canvas` format.** Each canvas is a JSON document (`formatVersion: 3`) with objects, positions, strokes, and viewport — Markdown cannot hold free positioning or ink. Export/import `.canvas` files from the sidebar; `.md` export is not in v3 yet (see Not yet). Your v2 notes migrate automatically on first open: text and ink blocks stack top-to-bottom as objects.
+- **Storage is IndexedDB.** A few pages of ink blow past localStorage's ~5MB cap, so canvas data lives in IndexedDB (localStorage is only a fallback). Settings and the canvas index stay in localStorage.
+- **Sidebar, Obsidian-style.** Folders (nested), drag and drop canvases between folders, Favorites (a flag — ★ is a virtual list, not a folder), Recent, search, and a right-click menu: Rename, Duplicate, Favorite, Export .canvas, Delete. The right panel shows the selection (position, recognised expression, answer), the Variables list, and settings (Deg/Rad, solution colour).
+- **Seeded example.** First run creates `School/Algebra` with the design example (`2x + 5 = 15`, `2x = 10`, `x = 5`, `sqrt(144) =`) and `Personal/Scratchpad`.
 
 ## v2.1 — one page, and drawn math solves itself
 
@@ -41,17 +56,17 @@ The parser in `math.js` is a hand-written tokenizer + recursive-descent parser �
 
 ## Files
 
-- `index.html` — the Obsidian shell (sidebar, tabs, canvas, right panel, status bar)
-- `styles.css` — Obsidian-like theme tokens, light/dark, solution colours
-- `app.js` — vault app: file tree, tabs, palette, editor, ink blocks, graph, file management
-- `math.js` — the parser/evaluator (also usable from Node)
+- `index.html` — the v3 shell (sidebar, infinite canvas, floating toolbar, right panel, status bar)
+- `styles.css` — Obsidian-like theme tokens, light/dark, solution colours, canvas + object styles
+- `math-canvas.js` — the v3 app: viewport (pan/zoom), tools, object editing, selection/resize, sidebar, undo/redo, recognition wiring
+- `canvas-model.js` — the `.canvas` data model: objects, reading order (R2), stroke grouping (R3), history, IndexedDB store, v2 migration (also usable from Node)
+- `math.js` — the parser/evaluator, now with linear-equation solving (also usable from Node)
 - `latex.js` — plain math ⇄ LaTeX translator + KaTeX render wrapper
 - `recognise.js` — handwriting recognition: ink → image → on-device math TrOCR model → LaTeX → solved result
-- `vault.js` — vault model: frontmatter, `[[links]]`, backlinks, tags, search, rename/move
-- `canvas.js` — ink canvas + graph drawing
 - `vendor/katex/` — vendored KaTeX 0.16.11 JS + CSS (fonts load from the KaTeX CDN, so the repo stays UTF-8-only for the GitHub snapshot push)
-- `DESIGN-v2.md` — the v2 design doc (M1–M4 implemented; M5 handwriting recognition and M6 linear-equation solving are not yet)
-- `tests/test-math.js`, `tests/test-latex.js`, `tests/test-vault.js`, `tests/test-recognise.js` — parser, LaTeX, vault, and recognition tests
+- `DESIGN-v3.md` — the v3 design doc (user's brief + the review fixes R1–R8, all implemented)
+- `tests/test-math.js`, `tests/test-latex.js`, `tests/test-vault.js`, `tests/test-recognise.js`, `tests/test-equations.js`, `tests/test-canvas-model.js` — parser, LaTeX, vault, recognition, equation solving, and canvas-model tests
+- `app.js`, `vault.js`, `canvas.js`, `DESIGN-v2.md` — the v2 paged-note app, kept for reference; not loaded by v3's `index.html`
 
 ## Tests
 
@@ -60,14 +75,18 @@ node tests/test-math.js
 node tests/test-latex.js
 node tests/test-vault.js
 node tests/test-recognise.js
+node tests/test-equations.js
+node tests/test-canvas-model.js
 ```
 
-A browser smoke test (jsdom, canvas stubbed, mock recogniser) was run for v2.1: the unified page (text–drawing–text in order), typed solving, enabling handwriting, a drawn `x = 5` being read and solved, the line after it using that variable (`x^2 + 3*x = 40`), and the recognised drawing being saved. Real-browser use (KaTeX rendering, stylus drawing, the real 645 MB model download, folder picker) still needs a check on a real device.
+A browser smoke test (jsdom, canvas stubbed) was run for v3: boot, seeding (`School/Algebra` + `Personal/Scratchpad`), the design example solving (`x = 5`, `= 10`, `= 12`), the sidebar tree, moving an object above the line that defines `x` erroring, and empty-history undo/redo being a no-op. Real-browser use (KaTeX rendering, stylus drawing, pinch/pan feel, the real 645 MB model download) still needs a check on a real device.
 
 ## Not yet
 
-- **Linear-equation solving** (`2x + 3 = 7` → `x = 2`) is M6, not yet implemented.
-- **Infinite canvas.** Pages are paged, not infinite (see `DESIGN-v2.md` §5.1).
+- **Split/merge ink expressions.** Stroke grouping is automatic (60px + 1.5s); the manual split/merge from the selection menu in R3 is not wired up yet.
+- **`.md` export.** v3 stores `.canvas` JSON only; exporting a canvas as readable Markdown (objects in reading order) is planned.
+- **Graph view and `[[wikilinks]]`.** v2 had them; v3 does not yet. The v2 app is still in the repo for reference.
+- **Marquee multi-select.** Select moves one object at a time for now.
 - **Recognition limits.** One drawing = one expression; the model is best at short expressions and can misread messy handwriting (CER ~15% on its benchmark). It needs internet the first time to download the model; after that it is offline.
 
 ## Example

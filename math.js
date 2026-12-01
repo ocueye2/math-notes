@@ -202,6 +202,44 @@
 
   const ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/;
 
+  // Linear-equation solving (Math Canvas R1): "2x + 5 = 15" -> x = 5.
+  // Finds the single unknown variable, then uses f(t) = left - right at
+  // t = 0, 1, 2: if f is linear (f(2) == 2*f(1) - f(0)), x = -f(0)/(f(1)-f(0)).
+  // Returns { name, value } or null when the line is not a linear equation
+  // in exactly one unknown variable.
+  function solveLinearEquation(src, vars, degrees) {
+    const parts = String(src).split('=');
+    if (parts.length !== 2) return null;
+    const left = parts[0].trim(), right = parts[1].trim();
+    if (!left || !right) return null;
+    // Free variables: identifiers that are not functions, constants, or
+    // already-defined variables.
+    const names = new Set();
+    const idRe = /[A-Za-z_][A-Za-z0-9_]*/g;
+    let m;
+    const combined = left + ' ' + right;
+    while ((m = idRe.exec(combined)) !== null) {
+      const n = m[0];
+      if (n in FUNCTIONS || n in MULTI_FUNCTIONS || n in CONSTANTS || n in vars) continue;
+      names.add(n);
+    }
+    if (names.size !== 1) return null;
+    const name = Array.from(names)[0];
+    const f = (t) => {
+      const v = Object.assign({}, vars, { [name]: t });
+      return evaluateExpression(left, v, degrees) - evaluateExpression(right, v, degrees);
+    };
+    try {
+      const f0 = f(0), f1 = f(1), f2 = f(2);
+      const slope = f1 - f0;
+      if (!Number.isFinite(f0) || !Number.isFinite(f1) || !Number.isFinite(f2) || Math.abs(slope) < 1e-12) return null;
+      if (Math.abs(f2 - (2 * f1 - f0)) > 1e-6 * Math.max(1, Math.abs(f2))) return null; // not linear
+      const value = -f0 / slope;
+      if (!Number.isFinite(value)) return null;
+      return { name, value };
+    } catch (e) { return null; }
+  }
+
   // Evaluate a whole document top-to-bottom. Variables defined on a line
   // are available to lines below it.
   // Returns { lines: [{ text, kind, value, formatted, error, varName, showInline }], variables }
@@ -241,6 +279,31 @@
         }
       }
 
+      // Linear equation: 2x + 5 = 15  ->  x = 5, and x becomes a variable
+      // for the lines below it. Only when there is an '=' inside the line
+      // (not just a trailing one) and it is not an assignment (handled above).
+      if (withoutTrailingEquals.includes('=')) {
+        const solved = solveLinearEquation(withoutTrailingEquals, vars, degrees);
+        if (solved) {
+          if (!(solved.name in vars)) order.push(solved.name);
+          vars[solved.name] = solved.value;
+          return { ...base, kind: 'equation', value: solved.value, formatted: formatNumber(solved.value), varName: solved.name, showInline: endsWithEquals };
+        }
+        // No unknown variable: an equation is a statement to check, e.g.
+        // "2x = 10" after x = 5 was solved above. True -> verified, false -> error.
+        const parts = withoutTrailingEquals.split('=');
+        if (parts.length === 2) {
+          try {
+            const a = evaluateExpression(parts[0].trim(), vars, degrees);
+            const b = evaluateExpression(parts[1].trim(), vars, degrees);
+            if (Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b))) {
+              return { ...base, kind: 'equation', value: a, formatted: formatNumber(a), varName: null, showInline: endsWithEquals };
+            }
+            return { ...base, kind: 'error', error: 'does not hold: ' + formatNumber(a) + ' ≠ ' + formatNumber(b) };
+          } catch (e) { /* fall through to the plain-expression error below */ }
+        }
+      }
+
       // Plain expression, with or without a trailing '='
       try {
         const value = evaluateExpression(withoutTrailingEquals, vars, degrees);
@@ -267,6 +330,11 @@
         if (/=\s*$/.test(l.text.trim())) return l.text.replace(/\s*$/, '') + ' ' + l.formatted;
         if (l.kind === 'expr') return l.text + ' = ' + l.formatted;
       }
+      // An equation's answer is the variable's value; only write it in when
+      // the line already ends with '=' (otherwise the pill shows it).
+      if (l.kind === 'equation' && l.formatted != null && /=\s*$/.test(l.text.trim())) {
+        return l.text.replace(/\s*$/, '') + ' ' + l.formatted;
+      }
       return l.text;
     }).join('\n');
   }
@@ -290,5 +358,5 @@
     return points;
   }
 
-  return { evaluateExpression, evaluateDocument, insertAnswers, formatNumber, sampleFunction, FUNCTIONS: Object.keys(FUNCTIONS).concat(Object.keys(MULTI_FUNCTIONS)), CONSTANTS: Object.keys(CONSTANTS) };
+  return { evaluateExpression, evaluateDocument, insertAnswers, formatNumber, sampleFunction, solveLinearEquation, FUNCTIONS: Object.keys(FUNCTIONS).concat(Object.keys(MULTI_FUNCTIONS)), CONSTANTS: Object.keys(CONSTANTS) };
 });

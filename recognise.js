@@ -14,6 +14,10 @@
 // First load downloads ~645 MB (fp32) and caches it in the browser; after
 // that recognition is local and offline. That is heavy, so the model is
 // loaded lazily — only when the user enables handwriting, never on page load.
+// The load and inference run in a Web Worker (recognise-worker.js): parsing
+// 645 MB of fp32 on the main thread hung the renderer and Chrome killed the
+// tab ("Aw, Snap!", RESULT_CODE_HUNG, Dec 1, 2026). If workers are
+// unavailable the code falls back to the main-thread path.
 (function (root, factory) {
   const api = factory();
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
@@ -37,6 +41,8 @@
     if (deps.latex) latex = deps.latex;
     if (deps.math) math = deps.math;
     if (deps.pipeline) pipelineFn = deps.pipeline;
+    if (deps.Worker !== undefined) workerClass = deps.Worker; // null disables worker mode
+    if (deps.workerUrl) workerUrl = deps.workerUrl;
   }
   function deps() {
     if (!latex && typeof window !== 'undefined') latex = window.MathNotesLatex;
@@ -163,7 +169,77 @@
     return 'Downloading model…';
   }
 
-  async function ensureModel(onProgress) {
+  // ---------- Web Worker transport ----------
+  // Dec 1, 2026: loading the 645 MB fp32 model on the main thread hung the
+  // renderer — Chrome killed the tab ("Aw, Snap!", RESULT_CODE_HUNG) while
+  // ONNX Runtime parsed the model, because the page's main thread was
+  // blocked for a minute or more. The model load and inference now run in
+  // recognise-worker.js, so the page stays responsive; the main thread only
+  // renders ink to pixels and interprets the LaTeX that comes back. If a
+  // worker cannot be created (e.g. the page was opened via file://, where
+  // Chrome blocks workers) the code falls back to the main-thread path.
+  let workerClass = (typeof Worker !== 'undefined') ? Worker : null;
+  let workerUrl = 'recognise-worker.js';
+  let worker = null;
+  let workerReady = false;
+  let workerFailed = false;
+  let workerSeq = 0;
+  const workerPending = new Map(); // id -> { resolve, reject, onProgress }
+
+  function getTransport() {
+    if (worker) return 'worker';
+    if (workerFailed || !workerClass) return 'main';
+    return 'idle';
+  }
+
+  function startWorker() {
+    if (worker || workerFailed || !workerClass) return worker;
+    try {
+      const w = new workerClass(workerUrl);
+      w.onmessage = (e) => {
+        const m = (e && e.data) || {};
+        if (m.type === 'progress') {
+          statusDetail = formatDownloadProgress({ loaded: m.loaded, total: m.total });
+          workerPending.forEach((p) => { if (p.onProgress) p.onProgress(statusDetail); });
+          return;
+        }
+        const p = workerPending.get(m.id);
+        if (!p) return;
+        workerPending.delete(m.id);
+        if (m.type === 'error') p.reject(new Error(m.error || 'Worker error'));
+        else p.resolve(m);
+      };
+      w.onerror = () => {
+        workerFailed = true;
+        worker = null;
+        workerPending.forEach((p) => p.reject(new Error('Handwriting worker failed to load')));
+        workerPending.clear();
+      };
+      worker = w;
+    } catch (e) {
+      workerFailed = true;
+      worker = null;
+    }
+    return worker;
+  }
+
+  function workerCall(msg, onProgress, transfer) {
+    const w = startWorker();
+    if (!w) return null;
+    return new Promise((resolve, reject) => {
+      const id = ++workerSeq;
+      workerPending.set(id, { resolve, reject, onProgress });
+      try {
+        if (transfer) w.postMessage(Object.assign({ id }, msg), transfer);
+        else w.postMessage(Object.assign({ id }, msg));
+      } catch (e) {
+        workerPending.delete(id);
+        reject(e);
+      }
+    });
+  }
+
+  async function ensureModelMain(onProgress) {
     if (pipelineInstance) return pipelineInstance;
     if (loadPromise) return loadPromise;
     status = 'loading';
@@ -204,11 +280,52 @@
 
   function getStatus() { return { status, detail: statusDetail, model: MODEL_ID, sizeMB: MODEL_SIZE_MB }; }
 
+  // Worker first: the model lives in recognise-worker.js when a worker is
+  // available. If the worker cannot be created or fails, fall back to the
+  // main-thread load above (which may hang a slow machine, but works).
+  async function ensureModel(onProgress) {
+    if (pipelineInstance) return pipelineInstance;
+    if (workerReady) return 'worker';
+    if (loadPromise) return loadPromise;
+    if (workerClass && !workerFailed) {
+      status = 'loading';
+      statusDetail = 'Downloading the handwriting model (~' + MODEL_SIZE_MB + ' MB, once — then it is cached)…';
+      try {
+        await workerCall({ type: 'ensure' }, onProgress);
+        workerReady = true;
+        status = 'ready';
+        statusDetail = 'Ready';
+        return 'worker';
+      } catch (e) {
+        workerFailed = true;
+        // Fall through to the main-thread path below.
+      }
+    }
+    return ensureModelMain(onProgress);
+  }
+
   // Recognise one ink block. Returns interpret() result plus the image used.
   async function recognise(strokes, opts) {
     const o = opts || {};
     const canvas = renderStrokesToCanvas(strokes);
     if (!canvas) return { ok: false, error: 'Nothing drawn yet' };
+    if (workerClass && !workerFailed) {
+      try {
+        await ensureModel(o.onProgress);
+        if (workerReady) {
+          const img = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+          const res = await workerCall(
+            { type: 'recognise', image: { data: img.data.buffer, width: img.width, height: img.height } },
+            o.onProgress,
+            [img.data.buffer],
+          );
+          return interpret(res.text || '', o.degrees);
+        }
+      } catch (e) {
+        workerFailed = true;
+        // Fall through to the main-thread path below.
+      }
+    }
     let pipe;
     try {
       pipe = await ensureModel(o.onProgress);
@@ -228,6 +345,6 @@
     MODEL_ID, MODEL_SIZE_MB, TRANSFORMERS_CDN,
     setDeps, getStatus, ensureModel, recognise, interpret,
     cleanLatex, validatePlain, strokesBBox, renderStrokesToCanvas,
-    formatDownloadProgress,
+    formatDownloadProgress, getTransport,
   };
 });

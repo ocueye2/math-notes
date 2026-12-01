@@ -118,8 +118,67 @@ async function mockTest() {
   delete global.document;
   console.log('All recognise tests passed.');
 }
+
+// Worker transport (Dec 1, 2026): the 645 MB fp32 load hung the renderer
+// ("Aw, Snap!", RESULT_CODE_HUNG), so the model runs in a Web Worker.
+// A fake Worker exercises the message protocol without the real model.
+async function workerTest() {
+  // Fresh module instance: the main-thread mock pipeline is already set on
+  // R above, so re-require recognise.js for pristine state.
+  delete require.cache[require.resolve('../recognise.js')];
+  const R2 = require('../recognise.js');
+  R2.setDeps({ latex: L, math: M });
+  const fakeCanvas = { width: 600, height: 400, getContext: () => ({
+    fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+    getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+  }) };
+  global.document = { createElement: () => fakeCanvas };
+  let sawEnsure = false;
+  let sawImage = null;
+  let sawUrl = null;
+  class FakeWorker {
+    constructor(url) { sawUrl = url; this.onmessage = null; this.onerror = null; }
+    postMessage(msg) {
+      const reply = (m) => { if (this.onmessage) this.onmessage({ data: m }); };
+      if (msg.type === 'ensure') {
+        sawEnsure = true;
+        setTimeout(() => {
+          if (this.onmessage) this.onmessage({ data: { type: 'progress', loaded: 100, total: 200 } });
+          reply({ id: msg.id, type: 'ready' });
+        }, 0);
+      } else if (msg.type === 'recognise') {
+        sawImage = msg.image;
+        setTimeout(() => reply({ id: msg.id, type: 'result', text: '2+2=' }), 0);
+      }
+    }
+    terminate() {}
+  }
+  R2.setDeps({ Worker: FakeWorker, workerUrl: 'recognise-worker.js' });
+  assert.strictEqual(R2.getTransport(), 'idle');
+  const out = await R2.recognise([{ points: [[10, 10], [20, 20]] }], { degrees: true });
+  assert.strictEqual(out.ok, true);
+  assert.strictEqual(out.value, 4);
+  assert.strictEqual(sawEnsure, true);
+  assert.strictEqual(sawUrl, 'recognise-worker.js');
+  assert.ok(sawImage && sawImage.width === 600 && sawImage.height === 400);
+  assert.ok(sawImage.data instanceof ArrayBuffer);
+  assert.strictEqual(R2.getTransport(), 'worker');
+  assert.strictEqual(R2.getStatus().status, 'ready');
+  delete global.document;
+  // The real worker file must do the same things the fake stands in for:
+  // dynamic import (ESM-only bundle), fp32 pin, RawImage input, replies.
+  const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'recognise-worker.js'), 'utf8');
+  assert.ok(workerSrc.includes('await import(TRANSFORMERS_CDN)'),
+    'worker must load transformers via dynamic import()');
+  assert.ok(workerSrc.includes("dtype: 'fp32'"),
+    'worker must pin fp32 — the repo has no *_quantized.onnx files');
+  assert.ok(workerSrc.includes('new RawImage'), 'worker must build a RawImage from the pixels');
+  assert.ok(workerSrc.includes("type: 'ready'"), 'worker must reply ready on ensure');
+  console.log('Worker transport tests passed.');
+}
 (async () => {
   await bundleImportTest();
   await loadFailureTest();
   await mockTest();
+  await workerTest();
 })().catch((e) => { console.error(e); process.exit(1); });

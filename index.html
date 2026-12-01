@@ -3,116 +3,142 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Math Notes — type it, it solves it</title>
+<title>Math Notes — Obsidian-style vault</title>
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body data-theme="dark">
 <div class="app">
-  <aside class="sidebar">
-    <div class="brand">
-      <span class="brand-mark">∑</span>
-      <div>
-        <h1>Math Notes</h1>
-        <p>Type math, get answers.</p>
-      </div>
+  <aside class="sidebar" id="sidebar">
+    <div class="vault-head">
+      <span class="vault-name" id="vault-name">Math Notes Vault</span>
+      <button id="theme-btn" class="btn icon" type="button" title="Toggle light / dark theme">◐</button>
+    </div>
+    <div class="search-box">
+      <input id="search" type="search" placeholder="Search vault…  (Ctrl+Shift+F)" aria-label="Search vault">
     </div>
     <div class="sidebar-actions">
-      <input id="search" type="search" placeholder="Search notes…" aria-label="Search notes">
       <button id="new-note" class="btn primary" type="button">+ New note</button>
+      <button id="new-folder" class="btn" type="button">+ Folder</button>
     </div>
-    <nav id="note-list" class="note-list" aria-label="Notes"></nav>
+    <nav id="file-tree" class="file-tree" aria-label="Vault files"></nav>
+    <div id="search-results" class="search-results" hidden></div>
     <div class="sidebar-foot">
-      <p>Notes save automatically in this browser.</p>
-      <p><button id="export-all" class="link" type="button">Export all notes</button></p>
+      <button id="open-folder" class="link" type="button">Open folder…</button>
+      <button id="export-vault" class="link" type="button">Export vault</button>
+      <button id="import-vault" class="link" type="button">Import vault</button>
+      <input id="import-file" type="file" accept=".json,.md" hidden>
+      <button id="graph-view-btn" class="link" type="button">Graph view</button>
     </div>
   </aside>
 
   <main class="main">
-    <header class="toolbar">
-      <button id="menu-toggle" class="btn icon-only" type="button" aria-label="Show notes list">☰</button>
-      <input id="note-title" type="text" placeholder="Untitled note" aria-label="Note title">
-      <div class="toolbar-right">
-        <div class="segmented" role="group" aria-label="Angle units">
-          <button id="deg-btn" class="seg active" type="button">Deg</button>
-          <button id="rad-btn" class="seg" type="button">Rad</button>
-        </div>
-        <button id="insert-answers" class="btn" type="button" title="Write every answer into the note after its =">Insert answers</button>
-        <button id="export-note" class="btn" type="button">Export</button>
-        <button id="duplicate-note" class="btn" type="button">Duplicate</button>
-        <button id="delete-note" class="btn danger" type="button">Delete</button>
-      </div>
-    </header>
+    <div class="tab-bar" id="tab-bar">
+      <button id="menu-toggle" class="btn icon" type="button" aria-label="Show file tree">☰</button>
+      <div id="tabs" class="tabs"></div>
+      <button id="new-tab-note" class="btn icon" type="button" title="New note">+</button>
+      <button id="palette-btn" class="btn" type="button" title="Command palette (Ctrl+P)">⌘ Command palette</button>
+    </div>
 
     <div class="content">
-      <section class="editor-wrap">
-        <p class="hint">Type an expression and end it with <code>=</code> — the answer appears right after it. Assign a variable with <code>price = 24.99</code>, then use it: <code>total = price * 1.08 =</code></p>
-        <div id="editor" class="editor" aria-label="Math note editor"></div>
-        <p class="saved" id="saved-status">Saved</p>
+      <section class="editor-wrap" id="editor-wrap">
+        <div class="note-head">
+          <input id="note-title" type="text" placeholder="Untitled" aria-label="Note title">
+          <span id="note-path" class="muted"></span>
+        </div>
+        <p class="hint">Type math and end it with <code>=</code> — it renders as LaTeX and the answer appears in <span class="solution-demo">green</span>. <code>price = 24.99</code> assigns a variable. <code>[[</code> links to another note.</p>
+        <div id="editor" class="editor" aria-label="Note editor"></div>
 
-        <section class="draw-section" aria-label="Draw">
-          <h2>Draw</h2>
-          <p class="muted">Sketch by hand — mouse, finger, or stylus / Apple Pencil. It saves with this note.</p>
-          <div class="draw-toolbar">
-            <div class="swatches" role="group" aria-label="Pen colour">
-              <button class="swatch active" type="button" data-color="#1c1c1e" style="background:#1c1c1e" aria-label="Black pen"></button>
-              <button class="swatch" type="button" data-color="#2563eb" style="background:#2563eb" aria-label="Blue pen"></button>
-              <button class="swatch" type="button" data-color="#dc2626" style="background:#dc2626" aria-label="Red pen"></button>
-              <button class="swatch" type="button" data-color="#16a34a" style="background:#16a34a" aria-label="Green pen"></button>
-              <button class="swatch" type="button" data-color="#d97706" style="background:#d97706" aria-label="Orange pen"></button>
-            </div>
-            <label class="draw-label">Size
-              <select id="pen-size">
-                <option value="2">Fine</option>
-                <option value="4" selected>Medium</option>
-                <option value="8">Thick</option>
-                <option value="14">Marker</option>
-              </select>
-            </label>
-            <button id="eraser-btn" class="btn" type="button" aria-pressed="false">Eraser</button>
-            <button id="undo-stroke" class="btn" type="button">Undo</button>
-            <button id="clear-drawing" class="btn" type="button">Clear</button>
-            <button id="download-drawing" class="btn" type="button">Download PNG</button>
+        <section class="canvas-section" aria-label="Canvas — draw">
+          <div class="section-head">
+            <h2>Canvas — draw</h2>
+            <button id="add-ink" class="btn" type="button">+ Add drawing</button>
           </div>
-          <canvas id="draw-canvas" width="900" height="420"></canvas>
+          <p class="muted">Draw with mouse, finger, or stylus / Apple Pencil. Each drawing is an ink block on this page and saves with the note.</p>
+          <div id="ink-blocks"></div>
         </section>
 
         <section class="graph-section" aria-label="Graph">
           <h2>Graph</h2>
-          <p class="muted">Draw the graph of a function. Try <code>x^2</code>, <code>sin(x)</code>, or <code>1/x</code>.</p>
           <div class="graph-controls">
             <label>y = <input id="graph-expr" type="text" value="x^2" aria-label="Function of x to graph"></label>
             <button id="plot-btn" class="btn primary" type="button">Plot</button>
             <button id="plot-from-note" class="btn" type="button">Plot y = … from note</button>
           </div>
-          <canvas id="graph-canvas" width="900" height="420"></canvas>
+          <canvas id="graph-canvas" width="900" height="360"></canvas>
           <p class="muted small" id="graph-error" role="status"></p>
         </section>
+
+        <div class="note-actions">
+          <button id="insert-answers" class="btn" type="button" title="Write every answer into the note (Ctrl+Enter)">Insert answers</button>
+          <button id="duplicate-note" class="btn" type="button">Duplicate</button>
+          <button id="rename-note" class="btn" type="button">Rename…</button>
+          <button id="move-note" class="btn" type="button">Move…</button>
+          <button id="export-note" class="btn" type="button">Export .md</button>
+          <button id="delete-note" class="btn danger" type="button">Delete</button>
+        </div>
       </section>
 
       <aside class="side-panel">
         <section>
+          <h2>Outline</h2>
+          <ul id="outline" class="outline"></ul>
+        </section>
+        <section>
+          <h2>Backlinks</h2>
+          <ul id="backlinks" class="backlinks"></ul>
+          <p class="muted small" id="no-backlinks">No notes link here yet.</p>
+        </section>
+        <section>
           <h2>Variables</h2>
           <p class="muted" id="no-vars">No variables yet. Try <code>x = 5</code></p>
           <ul id="var-list" class="var-list"></ul>
-          <p class="muted small">Tap a variable to insert it where you're typing.</p>
         </section>
         <section>
-          <h2>Try it</h2>
-          <ul class="examples">
-            <li><code>2 + 3 * 4 =</code></li>
-            <li><code>sqrt(144) =</code></li>
-            <li><code>sin(30) =</code></li>
-            <li><code>50% of 200 =</code> <span class="muted">→ use <code>50% * 200 =</code></span></li>
-            <li><code>2^10 =</code></li>
-            <li><code>(18 + 6) / 4 =</code></li>
-          </ul>
-          <p class="muted small">Functions: sqrt, sin, cos, tan, log, ln, abs, min, max, exp, floor, ceil, round. Constants: pi, e, tau.</p>
+          <h2>Settings</h2>
+          <label class="setting">Angle
+            <span class="segmented"><button id="deg-btn" class="seg active" type="button">Deg</button><button id="rad-btn" class="seg" type="button">Rad</button></span>
+          </label>
+          <label class="setting">Solution colour
+            <select id="solution-color">
+              <option value="emerald" selected>Emerald (default)</option>
+              <option value="blue">Blue</option>
+              <option value="purple">Purple</option>
+              <option value="orange">Orange</option>
+            </select>
+          </label>
+          <p class="muted small">Handwriting → LaTeX needs an API key (Mathpix / MyScript) — see DESIGN-v2.md §6.2. In v2.0, use “Convert” on a drawing to type the math yourself.</p>
         </section>
       </aside>
     </div>
+    <footer class="status-bar">
+      <span id="saved-status">Saved</span>
+      <span id="word-count"></span>
+      <span id="file-count"></span>
+      <span id="angle-status">Deg</span>
+    </footer>
   </main>
 </div>
+
+<div id="palette" class="palette" hidden>
+  <input id="palette-input" type="text" placeholder="Type a command or search files…" aria-label="Command palette">
+  <ul id="palette-list" class="palette-list"></ul>
+</div>
+
+<div id="graph-view" class="graph-view" hidden>
+  <div class="graph-view-head">
+    <h2>Graph view — notes as nodes, [[links]] as edges</h2>
+    <button id="graph-view-close" class="btn" type="button">Close</button>
+  </div>
+  <canvas id="graph-view-canvas" width="900" height="520"></canvas>
+  <p class="muted small">Click a node to open that note. Orphan notes (no links) are dimmed.</p>
+</div>
+
+<script src="vendor/katex/katex.min.js"></script>
 <script src="math.js"></script>
+<script src="latex.js"></script>
+<script src="vault.js"></script>
+<script src="canvas.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

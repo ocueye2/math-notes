@@ -328,7 +328,7 @@
     localStorage.setItem('math-canvas-v3-hw', 'true');
     setHwStatus('downloading…', 'busy');
     try {
-      await RC.ensureModel((p) => setHwStatus(`downloading ${Math.round(p * 100)}%`, 'busy'));
+      await RC.ensureModel((detail) => setHwStatus(detail, 'busy'));
       handwriting.ready = true; handwriting.loading = false;
       setHwStatus('ready', 'ready');
       active.objects.filter((o) => o.type === 'ink' && (o.strokes || []).length && !(o.recognised && o.recognised.ok)).forEach((o) => runRecognition(o));

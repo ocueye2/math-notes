@@ -76,6 +76,20 @@ async function loadFailureTest() {
   assert.ok(R.getStatus().detail.length > 0);
 }
 
+// Download percentage: Transformers.js v3 reports p.progress already
+// as a percentage (0–100), with loaded/total in bytes. The first
+// version multiplied it by 100 again and showed 10000% in the browser.
+assert.strictEqual(
+  R.formatDownloadProgress({ status: 'progress', progress: 94.2, loaded: 323000000, total: 344423943 }),
+  'Downloading model… 94%');
+assert.strictEqual(
+  R.formatDownloadProgress({ status: 'progress', progress: 100, loaded: 1667, total: 1667 }),
+  'Downloading model… 100%');
+assert.strictEqual(
+  R.formatDownloadProgress({ status: 'progress', progress: 0, loaded: 5242880, total: 0 }),
+  'Downloading model… 5 MB so far');
+assert.strictEqual(R.formatDownloadProgress(null), 'Downloading model…');
+
 // Mock-pipeline end-to-end: recognise() with an injected pipeline and a
 // fake canvas document, so the app flow is testable without the 645 MB model.
 async function mockTest() {

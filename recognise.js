@@ -150,6 +150,19 @@
     pipelineFn = mod.pipeline;
   }
 
+  // Transformers.js v3 reports download progress as a percentage
+  // (0–100) in p.progress, with loaded/total in bytes — the first
+  // version multiplied p.progress by 100 again and showed 10000%.
+  function formatDownloadProgress(p) {
+    if (!p) return 'Downloading model…';
+    if (p.total) {
+      const pct = Math.min(100, Math.max(0, Math.round((p.loaded / p.total) * 100)));
+      return 'Downloading model… ' + pct + '%';
+    }
+    if (p.loaded) return 'Downloading model… ' + (p.loaded / 1048576).toFixed(0) + ' MB so far';
+    return 'Downloading model…';
+  }
+
   async function ensureModel(onProgress) {
     if (pipelineInstance) return pipelineInstance;
     if (loadPromise) return loadPromise;
@@ -171,7 +184,7 @@
           dtype: 'fp32',
           progress_callback: (p) => {
             if (p && p.status === 'progress') {
-              statusDetail = 'Downloading model… ' + Math.round((p.progress || 0) * 100) + '%';
+              statusDetail = formatDownloadProgress(p);
               progress(statusDetail);
             }
           },
@@ -215,5 +228,6 @@
     MODEL_ID, MODEL_SIZE_MB, TRANSFORMERS_CDN,
     setDeps, getStatus, ensureModel, recognise, interpret,
     cleanLatex, validatePlain, strokesBBox, renderStrokesToCanvas,
+    formatDownloadProgress,
   };
 });

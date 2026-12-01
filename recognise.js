@@ -159,7 +159,16 @@
       try {
         if (!pipelineFn) await loadTransformers();
         const progress = onProgress || function () {};
+        // dtype: the repo ships fp32 files only (encoder_model.onnx,
+        // decoder_model_merged.onnx — ~645 MB total). Transformers.js v3
+        // defaults to q8 on wasm, which makes it request
+        // encoder_model_quantized.onnx / decoder_model_merged_quantized.onnx
+        // — files that do not exist, so the load 404s and handwriting never
+        // starts. Node defaults to fp32, which is why the Node verification
+        // passed and hid this. Pin fp32 so the browser asks for the files
+        // that are actually there.
         pipelineInstance = await pipelineFn('image-to-text', MODEL_ID, {
+          dtype: 'fp32',
           progress_callback: (p) => {
             if (p && p.status === 'progress') {
               statusDetail = 'Downloading model… ' + Math.round((p.progress || 0) * 100) + '%';

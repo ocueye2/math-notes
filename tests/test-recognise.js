@@ -52,6 +52,12 @@ assert.ok(recogniseSrc.includes('await import(TRANSFORMERS_CDN)'),
   'transformers must load via dynamic import()');
 assert.ok(!recogniseSrc.includes("createElement('script')"),
   'no classic <script> injection for transformers');
+// Regression (Dec 1, 2026): the repo ships fp32 files only
+// (encoder_model.onnx, decoder_model_merged.onnx). Transformers.js v3
+// defaults to q8 on wasm and requests *_quantized.onnx files that do not
+// exist, so the load 404s in the browser. The pipeline must pin fp32.
+assert.ok(recogniseSrc.includes("dtype: 'fp32'"),
+  "pipeline must pin fp32 — the repo has no *_quantized.onnx files");
 // And the real bundle really is importable that way: dynamic import of
 // the exact dist file returns a namespace with a pipeline function.
 async function bundleImportTest() {
@@ -79,14 +85,22 @@ async function mockTest() {
   const fakeDoc = { createElement: () => fakeCanvas };
   // renderStrokesToCanvas needs a document; monkey-patch via global document
   global.document = fakeDoc;
+  let pipelineOpts = null;
   R.setDeps({
     latex: L, math: M,
-    pipeline: async () => async () => [{ generated_text: '2+2=' }],
+    pipeline: async (task, model, opts) => {
+      pipelineOpts = opts;
+      assert.strictEqual(task, 'image-to-text');
+      assert.strictEqual(model, R.MODEL_ID);
+      return async () => [{ generated_text: '2+2=' }];
+    },
   });
   const out = await R.recognise([{ points: [[10, 10], [20, 20]] }], { degrees: true });
   assert.strictEqual(out.ok, true);
   assert.strictEqual(out.value, 4);
   assert.strictEqual(out.plain, '2+2');
+  // The pipeline must actually be asked for fp32 (see regression above).
+  assert.strictEqual(pipelineOpts && pipelineOpts.dtype, 'fp32');
   delete global.document;
   console.log('All recognise tests passed.');
 }
